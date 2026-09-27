@@ -1,0 +1,44 @@
+# frame-repaier
+
+Premiere Proへ読み込む前のMP4から、孤立した重複フレームを保守的に検出するWindows用ツールです。Pythonの小さなGUIとして実装しており、元動画は変更しません。
+
+## 対応範囲
+
+- MP4 / H.264・HEVC / SDR / CFR
+- ファイルまたはフォルダの追加
+- MP4ファイル／フォルダのドラッグ＆ドロップ追加
+- 解析完了前でも設定できる修復動画の出力先
+- 解析中に予約し、全動画のスキャン完了後に順次始まるRIFE一括修復
+- FFmpegによる256pxグレースケール解析
+- 孤立した重複フレーム候補と信頼度の表示
+- 前後フレームに対する相対差による低モーション区間の重複検出
+- 重複間隔の規則性に基づく30fps→60fpsケイデンスと長時間静止の保護
+- 信頼度90%以上の候補をRIFE補間
+- H.264 / HEVCでの全編再エンコード（NVENCを優先、全音声トラックはコピー）
+- 出力後のコーデック、解像度、FPS、尺、音声、フレーム数検証
+- 近接する修復候補をまとめて抽出し、FFmpegの起動とHEVCシークを削減
+- RIFE v4.6のGPU 0明示と4:4:4並列パイプライン補間
+- 長大なFFmpegフィルターをファイル経由で渡し、Windowsのコマンド長制限を回避
+- GUIでの抽出、RIFE、再エンコード進捗・エラーログ表示
+- `logs/YYYY-MM-DD.log`への日別ログ追記（候補フレーム、各工程時間、出力検証値を含む）
+
+HDR・VFRは安全のため解析対象外です。RIFE修復は8-bit SDR素材だけを対象とします。
+
+## 起動方法
+
+Python 3.11以降とFFmpeg / FFprobeがPATHにあるWindows環境で実行します。
+
+```powershell
+python -m pip install -r requirements.txt
+python frame-repaier.py
+```
+
+RIFE修復には、[rife-ncnn-vulkan公式配布版](https://github.com/nihui/rife-ncnn-vulkan/releases)をプロジェクト内に同梱しています。次のexeを自動的に使うため、実行時の選択は不要です。
+
+補間モデルは同梱の `rife-v4.6` を使用します。
+
+```text
+tools/rife-ncnn-vulkan/rife-ncnn-vulkan.exe
+```
+
+修復では元動画を変更せず、選択した出力先へ同名MP4を作成します。同名ファイルが存在する場合は `_repaired` を付けます。
