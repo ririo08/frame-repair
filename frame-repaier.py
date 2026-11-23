@@ -13,7 +13,7 @@ from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 from time import perf_counter
-from tkinter import Tk, filedialog, messagebox, ttk
+from tkinter import BooleanVar, Tk, filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from typing import Callable
 
@@ -183,19 +183,51 @@ def scan_duplicates(
     probe: ProbeInfo,
     scan_width: int = 256,
     progress: Callable[[str], None] | None = None,
+    *,
+    use_gpu: bool = False,
 ) -> list[Candidate]:
+    if use_gpu and probe.pixel_format in {"yuv420p", "nv12"}:
+        candidates = scan_with_ffmpeg(path, probe, scan_width, progress, use_gpu=True)
+        if candidates is not None:
+            return candidates
+        if progress:
+            progress("GPU解析に失敗しました。CPUで最初から解析します")
+
+    candidates = scan_with_ffmpeg(path, probe, scan_width, progress, use_gpu=False)
+    if candidates is None:
+        raise RuntimeError("FFmpegで動画をデコードできませんでした")
+    return candidates
+
+
+def scan_with_ffmpeg(
+    path: Path,
+    probe: ProbeInfo,
+    scan_width: int,
+    progress: Callable[[str], None] | None,
+    *,
+    use_gpu: bool,
+) -> list[Candidate] | None:
     scan_height = max(2, round(probe.height * scan_width / probe.width) // 2 * 2)
     frame_size = scan_width * scan_height
+    size = f"{scan_width}:{scan_height}"
+    input_options = []
+    video_filter = f"scale={size},format=gray"
+    if use_gpu:
+        input_options = ["-xerror", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+        video_filter = f"scale_cuda={size}:interp_algo=bicubic,hwdownload,format=nv12,format=gray"
+    if progress:
+        progress("GPU（NVIDIA）で解析します" if use_gpu else "CPUで解析します")
     process = subprocess.Popen(
         [
             "ffmpeg",
             "-v",
             "error",
+            *input_options,
             "-i",
             os.fspath(path),
             "-an",
             "-vf",
-            f"scale={scan_width}:{scan_height},format=gray",
+            video_filter,
             "-f",
             "rawvideo",
             "-",
@@ -246,7 +278,7 @@ def scan_duplicates(
 
     process.stdout.close()
     if process.wait() != 0:
-        raise RuntimeError("FFmpegで動画をデコードできませんでした")
+        return None
     if progress and last_reported < 100:
         progress("解析: 100%")
     return candidates
@@ -731,6 +763,7 @@ class FrameRepaierApp:
         self.jobs: dict[str, VideoJob] = {}
         self.events: queue.Queue[tuple] = queue.Queue()
         self.scanning = False
+        self.use_gpu_scan = BooleanVar(master=root, value=False)
         self.repairing = False
         self.repair_queued = False
         self.output_directory: Path | None = None
@@ -757,6 +790,12 @@ class FrameRepaierApp:
 
         self.status_text.pack(fill="x", padx=14)
         self.output_text.pack(fill="x", padx=14, pady=(2, 10))
+
+        ttk.Checkbutton(
+            self.root,
+            text="高速GPUスキャン（NVIDIA・検出結果が変わる場合あり）",
+            variable=self.use_gpu_scan,
+        ).pack(anchor="w", padx=14, pady=(0, 6))
 
         self.drop_area = ttk.Label(
             self.root,
@@ -881,9 +920,11 @@ class FrameRepaierApp:
         self.scanning = True
         self.status_text.configure(text=f"{len(pending)}件をスキャンしています…")
         self.write_log(f"スキャン開始: {len(pending)}件")
-        threading.Thread(target=self.scan_worker, args=(pending,), daemon=True).start()
+        threading.Thread(
+            target=self.scan_worker, args=(pending, self.use_gpu_scan.get()), daemon=True
+        ).start()
 
-    def scan_worker(self, paths: list[str]) -> None:
+    def scan_worker(self, paths: list[str], use_gpu: bool) -> None:
         for key in paths:
             self.events.put(("status", key, "解析中"))
             job = self.jobs[key]
@@ -898,6 +939,7 @@ class FrameRepaierApp:
                     progress=lambda message, name=job.path.name: self.events.put(
                         ("log", f"{name}: {message}")
                     ),
+                    use_gpu=use_gpu,
                 )
                 status = "クリーン" if not candidates else "確認が必要"
                 self.events.put(("result", key, probe, candidates, status, None))

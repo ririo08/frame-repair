@@ -33,6 +33,8 @@ python -m pip install -r requirements.txt
 python frame-repaier.py
 ```
 
+スキャンは既定でCPUを使います。NVIDIA GPUで高速化するには、動画を追加する前に「高速GPUスキャン」をオンにします。CUDA対応のFFmpegで8-bit 4:2:0のH.264・HEVCをGPUでデコード・縮小します。対象外の素材はCPUで解析し、GPU処理に失敗した場合もCPUで最初から解析します。縮小方式の違いにより、候補や信頼度が変わる場合があります。
+
 RIFE修復には、[rife-ncnn-vulkan公式配布版](https://github.com/nihui/rife-ncnn-vulkan/releases)をプロジェクト内に同梱しています。次のexeを自動的に使うため、実行時の選択は不要です。
 
 補間モデルは同梱の `rife-v4.6` を使用します。
