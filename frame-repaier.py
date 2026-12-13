@@ -347,6 +347,8 @@ def extract_rife_inputs(
                 "vfr",
                 "-frames:v",
                 str(len(frames)),
+                "-compression_level",
+                "1",
                 os.fspath(pattern),
             ]
         )
