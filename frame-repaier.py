@@ -154,12 +154,9 @@ def difference(left: np.ndarray, right: np.ndarray) -> float:
     return float(np.mean(np.abs(left.astype(np.int16) - right.astype(np.int16)))) / 255.0
 
 
-def protected_cadence(frames: list[np.ndarray]) -> bool:
-    differences = np.array(
-        [difference(left, right) for left, right in zip(frames[:-1], frames[1:])]
-    )
-    duplicate_positions = np.flatnonzero(differences < 0.004)
-    duplicate_ratio = len(duplicate_positions) / max(len(differences), 1)
+def protected_cadence(differences: deque[float]) -> bool:
+    duplicate_positions = np.flatnonzero(np.asarray(differences) < 0.004)
+    duplicate_ratio = len(duplicate_positions) / len(differences)
     if duplicate_ratio >= 0.75:
         return True
     if duplicate_ratio < 0.35 or len(duplicate_positions) < 3:
@@ -236,7 +233,9 @@ def scan_with_ffmpeg(
         stderr=subprocess.DEVNULL,
     )
     assert process.stdout is not None
-    history: deque[np.ndarray] = deque(maxlen=123)
+    # The last 120 frames have 119 adjacent differences.
+    differences: deque[float] = deque(maxlen=119)
+    previous = None
     candidates: list[Candidate] = []
     number = 0
     fps = max(frame_rate(probe.fps), 1.0)
@@ -244,20 +243,20 @@ def scan_with_ffmpeg(
     last_reported = 0
 
     while raw_frame := read_frame(process.stdout, frame_size):
-        history.append(np.frombuffer(raw_frame, dtype=np.uint8))
+        current = np.frombuffer(raw_frame, dtype=np.uint8)
+        if previous is not None:
+            differences.append(difference(previous, current))
+        previous = current
         number += 1
         percent = min(100, number * 100 // max(total_frames, 1))
         if progress and percent >= last_reported + 5:
             last_reported = percent // 5 * 5
             progress(f"解析: {last_reported}%")
-        if len(history) < 4:
+        if len(differences) < 3:
             continue
 
-        frames = list(history)
-        previous_motion = difference(frames[-4], frames[-3])
-        duplicate = difference(frames[-3], frames[-2])
-        next_motion = difference(frames[-2], frames[-1])
-        surrounding_motion = min(previous_motion, next_motion)
+        duplicate = differences[-2]
+        surrounding_motion = min(differences[-3], differences[-1])
         if (
             duplicate >= 0.004
             or surrounding_motion <= 0
@@ -265,7 +264,7 @@ def scan_with_ffmpeg(
         ):
             continue
 
-        if protected_cadence(frames[-120:]):
+        if protected_cadence(differences):
             continue
 
         duplicate_quality = (0.004 - duplicate) / 0.004
