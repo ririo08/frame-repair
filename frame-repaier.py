@@ -512,16 +512,17 @@ def run_ffmpeg_with_progress(
         progress("再エンコード: 100%")
 
 
-def encoder_options(codec: str) -> list[str]:
+def encoder_options(codec: str, fast_nvenc: bool = False) -> list[str]:
     encoders = available_encoders()
+    preset = "p2" if fast_nvenc else "p4"
     if codec == "hevc" and "hevc_nvenc" in encoders:
         return [
-            "-c:v", "hevc_nvenc", "-preset", "p4", "-tune", "hq",
+            "-c:v", "hevc_nvenc", "-preset", preset, "-tune", "hq",
             "-rc", "vbr", "-cq", "18", "-b:v", "0", "-tag:v", "hvc1",
         ]
     if codec == "h264" and "h264_nvenc" in encoders:
         return [
-            "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq",
+            "-c:v", "h264_nvenc", "-preset", preset, "-tune", "hq",
             "-rc", "vbr", "-cq", "18", "-b:v", "0",
         ]
     if codec == "hevc":
@@ -548,6 +549,8 @@ def encode_repaired_video(
     overlay_groups: list[tuple[Path, list[int]]],
     destination: Path,
     progress: Callable[[str], None] | None = None,
+    *,
+    fast_nvenc: bool = False,
 ) -> None:
     command = [
         "ffmpeg",
@@ -607,7 +610,7 @@ def encode_repaired_video(
     )
     if probe.frame_count:
         command.extend(["-frames:v", str(probe.frame_count)])
-    video_encoder = encoder_options(probe.codec)
+    video_encoder = encoder_options(probe.codec, fast_nvenc)
     command.extend(
         [
             *video_encoder,
@@ -618,7 +621,7 @@ def encode_repaired_video(
     )
     if progress:
         progress(
-            f"再エンコード開始: {video_encoder[1]} / "
+            f"再エンコード開始: {video_encoder[1]} {video_encoder[3]} / "
             f"オーバーレイ{len(overlay_groups)}グループ / "
             f"フィルター定義{filter_script.stat().st_size}バイト"
         )
@@ -709,6 +712,8 @@ def repair_video(
     rife: Path,
     output_directory: Path,
     progress: Callable[[str], None] | None = None,
+    *,
+    fast_nvenc: bool = False,
 ) -> Path:
     destination = repaired_output_path(source, output_directory)
     repair_started = perf_counter()
@@ -755,6 +760,7 @@ def repair_video(
                 overlay_groups,
                 destination,
                 progress,
+                fast_nvenc=fast_nvenc,
             )
             if progress:
                 progress(f"再エンコード完了: {perf_counter() - stage_started:.1f}秒")
@@ -785,6 +791,7 @@ class FrameRepaierApp:
         self.events: queue.Queue[tuple] = queue.Queue()
         self.scanning = False
         self.use_gpu_scan = BooleanVar(master=root, value=gpu_scan_available())
+        self.fast_nvenc = BooleanVar(master=root, value=False)
         self.repairing = False
         self.repair_queued = False
         self.output_directory: Path | None = None
@@ -816,6 +823,11 @@ class FrameRepaierApp:
             self.root,
             text="高速GPUスキャン（NVIDIA・検出結果が変わる場合あり）",
             variable=self.use_gpu_scan,
+        ).pack(anchor="w", padx=14, pady=(0, 6))
+        ttk.Checkbutton(
+            self.root,
+            text="高速エンコード（NVENC P2・画質やファイルサイズが変わる場合あり）",
+            variable=self.fast_nvenc,
         ).pack(anchor="w", padx=14, pady=(0, 6))
 
         self.drop_area = ttk.Label(
@@ -1157,7 +1169,7 @@ class FrameRepaierApp:
         )
         threading.Thread(
             target=self.repair_all_worker,
-            args=(tasks, self.output_directory),
+            args=(tasks, self.output_directory, self.fast_nvenc.get()),
             daemon=True,
         ).start()
 
@@ -1165,6 +1177,7 @@ class FrameRepaierApp:
         self,
         tasks: list[tuple[str, list[Candidate]]],
         output_directory: Path,
+        fast_nvenc: bool,
     ) -> None:
         assert self.rife_path is not None
         succeeded = 0
@@ -1186,6 +1199,7 @@ class FrameRepaierApp:
                     lambda message, prefix=prefix: self.events.put(
                         ("log", f"{prefix}: {message}")
                     ),
+                    fast_nvenc=fast_nvenc,
                 )
                 succeeded += 1
                 self.events.put(("repair_finished", key, output))
