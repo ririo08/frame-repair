@@ -29,6 +29,7 @@ EXTRACTION_BATCH_MAX_FRAMES = 24
 EXTRACTION_BATCH_MAX_SECONDS = 30
 RIFE_JOBS = "4:4:4"
 RIFE_MODEL = "rife-v4.6"
+BUNDLED_RIFE = Path(__file__).resolve().parent / "tools" / "rife-ncnn-vulkan" / "rife-ncnn-vulkan.exe"
 
 
 @dataclass
@@ -304,9 +305,8 @@ def scan_with_ffmpeg(
 
 
 def find_rife() -> Path | None:
-    bundled = Path(__file__).parent / "tools" / "rife-ncnn-vulkan" / "rife-ncnn-vulkan.exe"
-    if bundled.exists():
-        return bundled
+    if BUNDLED_RIFE.exists():
+        return BUNDLED_RIFE
     executable = shutil.which("rife-ncnn-vulkan") or shutil.which("rife-ncnn-vulkan.exe")
     return Path(executable) if executable else None
 
@@ -419,13 +419,17 @@ def interpolate_candidates(
         "-m",
         RIFE_MODEL,
     ]
+    pairs = rife == BUNDLED_RIFE
+    if pairs:
+        command.append("-p")
     if use_uhd_mode:
         command.append("-u")
 
+    total_outputs = len(candidates) if pairs else len(candidates) * 4
     if progress:
         progress(
             f"RIFE入出力: 入力{len(candidates) * 2}枚 / "
-            f"生成予定{len(candidates) * 4}枚 / 採用{len(candidates)}枚 / "
+            f"生成予定{total_outputs}枚 / 採用{len(candidates)}枚 / "
             f"UHD={'ON' if use_uhd_mode else 'OFF'}"
         )
 
@@ -441,7 +445,6 @@ def interpolate_candidates(
     assert process.stdout is not None
     completed = 0
     output_lines: list[str] = []
-    total_outputs = len(candidates) * 4
     for line in process.stdout:
         output_lines.append(line)
         if not line.rstrip().endswith(" done"):
@@ -456,7 +459,8 @@ def interpolate_candidates(
     generated: dict[int, Path] = {}
     wanted = set()
     for index, candidate in enumerate(candidates):
-        output = output_directory / f"{index * 4 + 2:08}.png"
+        number = index + 1 if pairs else index * 4 + 2
+        output = output_directory / f"{number:08}.png"
         if not output.exists():
             raise RuntimeError(f"RIFEがフレーム {candidate.frame} を生成できませんでした")
         generated[candidate.frame] = output

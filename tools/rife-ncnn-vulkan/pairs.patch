@@ -1,0 +1,54 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index 2b47317..38ce5a1 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -111,2 +111,3 @@ static void print_usage()
+     fprintf(stderr, "  -o output-path       output image path (jpg/png/webp) or directory\n");
++    fprintf(stderr, "  -p                   interpolate independent pairs in directory order\n");
+     fprintf(stderr, "  -n num-frame         target frame count (default=N*2)\n");
+@@ -330,2 +331,2 @@ void* load(void* args)
+-        if (ret0 != 0 || ret1 != 1)
++        if (ret0 == 0 && ret1 == 0)
+         {
+@@ -448,2 +449,3 @@ int main(int argc, char** argv)
+     path_t outputpath;
++    bool pairs = false;
+     int numframe = 0;
+@@ -464,3 +466,3 @@ int main(int argc, char** argv)
+     wchar_t opt;
+-    while ((opt = getopt(argc, argv, L"0:1:i:o:n:s:m:g:j:f:vxzuh")) != (wchar_t)-1)
++    while ((opt = getopt(argc, argv, L"0:1:i:o:n:s:m:g:j:f:vxzuph")) != (wchar_t)-1)
+     {
+@@ -508,2 +510,5 @@ int main(int argc, char** argv)
+             break;
++        case L'p':
++            pairs = true;
++            break;
+         case L'u':
+@@ -519,3 +524,3 @@ int main(int argc, char** argv)
+     int opt;
+-    while ((opt = getopt(argc, argv, "0:1:i:o:n:s:m:g:j:f:vxzuh")) != -1)
++    while ((opt = getopt(argc, argv, "0:1:i:o:n:s:m:g:j:f:vxzuph")) != -1)
+     {
+@@ -563,2 +568,5 @@ int main(int argc, char** argv)
+             break;
++        case 'p':
++            pairs = true;
++            break;
+         case 'u':
+@@ -704,3 +712,9 @@ int main(int argc, char** argv)
+             const int count = filenames.size();
+-            if (numframe == 0)
++            if (pairs)
++            {
++                if (count < 2 || count % 2 != 0 || numframe != 0)
++                    return -1;
++                numframe = count / 2;
++            }
++            else if (numframe == 0)
+                 numframe = count * 2;
+@@ -717,3 +731,3 @@ int main(int argc, char** argv)
+ //                 float fx = (float)((i + 0.5) * scale - 0.5);
+-                float fx = i * scale;
++                float fx = i * scale + (pairs ? 0.5f : 0.f);
+                 int sx = static_cast<int>(floor(fx));

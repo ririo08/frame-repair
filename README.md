@@ -38,7 +38,7 @@ python frame-repaier.py
 
 修復開始時に「高速エンコード」をオンにしていると、H.264・HEVCのNVENCプリセットを標準のP4からP2に切り替えます。画質が変わったりファイルサイズが大きくなったりする場合があります。CPUエンコードの設定は変わりません。
 
-RIFE修復には、[rife-ncnn-vulkan公式配布版](https://github.com/nihui/rife-ncnn-vulkan/releases)をプロジェクト内に同梱しています。次のexeを自動的に使うため、実行時の選択は不要です。
+RIFE修復には、[rife-ncnn-vulkan 20221029](https://github.com/nihui/rife-ncnn-vulkan/tree/20221029) にペア補間用の `-p` を追加したWindows版を同梱しています。前後2枚ごとに中間画像を1枚だけ生成します。公式版にはこのオプションがないため、同梱exeは公式版で上書きしないでください。
 
 補間モデルは同梱の `rife-v4.6` を使用します。
 
@@ -47,3 +47,15 @@ tools/rife-ncnn-vulkan/rife-ncnn-vulkan.exe
 ```
 
 修復では元動画を変更せず、選択した出力先へ同名MP4を作成します。同名ファイルが存在する場合は `_repaired` を付けます。
+
+### 同梱RIFEの再ビルド
+
+Visual Studio 2022のx64開発者用PowerShellでVulkan SDK、CMake、Ninjaを利用します。以下はこのリポジトリのルートから実行します。
+
+```powershell
+git clone --branch 20221029 --recursive https://github.com/nihui/rife-ncnn-vulkan.git .verify/rife-src
+git -C .verify/rife-src apply --ignore-whitespace (Resolve-Path tools/rife-ncnn-vulkan/pairs.patch)
+cmake -S .verify/rife-src/src -B .verify/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake --build .verify/build --target rife-ncnn-vulkan
+Copy-Item .verify/build/rife-ncnn-vulkan.exe tools/rife-ncnn-vulkan/
+```
