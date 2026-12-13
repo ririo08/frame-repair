@@ -27,7 +27,6 @@ MAX_DUPLICATE_RATIO = 0.15
 OVERLAY_GROUP_SIZE = 24
 EXTRACTION_BATCH_MAX_FRAMES = 24
 EXTRACTION_BATCH_MAX_SECONDS = 30
-RIFE_JOBS = "4:4:4"
 RIFE_MODEL = "rife-v4.6"
 BUNDLED_RIFE = Path(__file__).resolve().parent / "tools" / "rife-ncnn-vulkan" / "rife-ncnn-vulkan.exe"
 
@@ -405,6 +404,8 @@ def interpolate_candidates(
         os.link(extracted_frames[candidate.frame - 1], before)
         os.link(extracted_frames[candidate.frame + 1], after)
 
+    # A single 4K inference already uses about 1.7 GiB of GPU memory.
+    jobs = "4:1:4" if use_uhd_mode else "4:4:4"
     command = [
         os.fspath(rife),
         "-v",
@@ -415,7 +416,7 @@ def interpolate_candidates(
         "-g",
         "0",
         "-j",
-        RIFE_JOBS,
+        jobs,
         "-m",
         RIFE_MODEL,
     ]
@@ -427,6 +428,7 @@ def interpolate_candidates(
 
     total_outputs = len(candidates) if pairs else len(candidates) * 4
     if progress:
+        progress(f"RIFE補間開始: {RIFE_MODEL} / GPU 0 / jobs={jobs}")
         progress(
             f"RIFE入出力: 入力{len(candidates) * 2}枚 / "
             f"生成予定{total_outputs}枚 / 採用{len(candidates)}枚 / "
@@ -737,10 +739,6 @@ def repair_video(
                 progress(
                     f"補間元フレーム抽出完了: {perf_counter() - stage_started:.1f}秒 / "
                     f"{len(extracted)}枚"
-                )
-                progress(
-                    f"RIFE補間開始: {RIFE_MODEL} / GPU 0 / "
-                    f"一括処理 / jobs={RIFE_JOBS}"
                 )
             stage_started = perf_counter()
             generated = interpolate_candidates(
