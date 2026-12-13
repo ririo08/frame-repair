@@ -175,6 +175,26 @@ def read_frame(stream, size: int) -> bytes | None:
     return bytes(data)
 
 
+def gpu_scan_filter(size: str) -> str:
+    return f"scale_cuda={size}:interp_algo=bicubic,hwdownload,format=nv12,format=gray"
+
+
+def gpu_scan_available() -> bool:
+    try:
+        result = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=320x180,format=nv12",
+                "-vf", "hwupload_cuda," + gpu_scan_filter("256:144"),
+                "-frames:v", "1", "-f", "null", "-",
+            ],
+            capture_output=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
 def scan_duplicates(
     path: Path,
     probe: ProbeInfo,
@@ -211,7 +231,7 @@ def scan_with_ffmpeg(
     video_filter = f"scale={size},format=gray"
     if use_gpu:
         input_options = ["-xerror", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        video_filter = f"scale_cuda={size}:interp_algo=bicubic,hwdownload,format=nv12,format=gray"
+        video_filter = gpu_scan_filter(size)
     if progress:
         progress("GPU（NVIDIA）で解析します" if use_gpu else "CPUで解析します")
     process = subprocess.Popen(
@@ -764,7 +784,7 @@ class FrameRepaierApp:
         self.jobs: dict[str, VideoJob] = {}
         self.events: queue.Queue[tuple] = queue.Queue()
         self.scanning = False
-        self.use_gpu_scan = BooleanVar(master=root, value=False)
+        self.use_gpu_scan = BooleanVar(master=root, value=gpu_scan_available())
         self.repairing = False
         self.repair_queued = False
         self.output_directory: Path | None = None
