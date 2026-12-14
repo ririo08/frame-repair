@@ -536,17 +536,24 @@ def encoder_options(codec: str, fast_nvenc: bool = False) -> list[str]:
     return ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]
 
 
-def repaired_output_path(source: Path, output_directory: Path) -> Path:
+def output_path(source: Path, output_directory: Path, suffix: str) -> Path:
     output_directory.mkdir(parents=True, exist_ok=True)
     destination = output_directory / source.name
     if destination.resolve() != source.resolve() and not destination.exists():
         return destination
-    destination = output_directory / f"{source.stem}_repaired{source.suffix}"
+    destination = output_directory / f"{source.stem}_{suffix}{source.suffix}"
     number = 2
     while destination.exists():
-        destination = output_directory / f"{source.stem}_repaired_{number}{source.suffix}"
+        destination = output_directory / f"{source.stem}_{suffix}_{number}{source.suffix}"
         number += 1
     return destination
+
+
+def copy_clean_video(source: Path, output_directory: Path) -> Path:
+    destination = output_path(source, output_directory, "copy")
+    with tempfile.TemporaryDirectory(dir=output_directory) as temporary:
+        copied = shutil.copy2(source, Path(temporary) / source.name)
+        return copied.rename(destination)
 
 
 def encode_repaired_video(
@@ -721,7 +728,7 @@ def repair_video(
     *,
     fast_nvenc: bool = False,
 ) -> Path:
-    destination = repaired_output_path(source, output_directory)
+    destination = output_path(source, output_directory, "repaired")
     repair_started = perf_counter()
     try:
         with tempfile.TemporaryDirectory(prefix="frame-repaier-") as temporary:
@@ -794,6 +801,7 @@ class FrameRepaierApp:
         self.scanning = False
         self.use_gpu_scan = BooleanVar(master=root, value=gpu_scan_available())
         self.fast_nvenc = BooleanVar(master=root, value=False)
+        self.copy_clean = BooleanVar(master=root, value=True)
         self.repairing = False
         self.repair_queued = False
         self.output_directory: Path | None = None
@@ -903,6 +911,9 @@ class FrameRepaierApp:
             command=self.repair_all_loaded,
         )
         self.repair_button.pack(side="right")
+        ttk.Checkbutton(
+            footer, text="クリーンもコピーする", variable=self.copy_clean
+        ).pack(side="right", padx=12)
 
     def choose_output_directory(self) -> bool:
         directory = filedialog.askdirectory(title="修復動画の出力先を選択")
@@ -1036,17 +1047,20 @@ class FrameRepaierApp:
             elif event[0] == "repair_finished":
                 _, key, output = event
                 job = self.jobs[key]
-                job.status = "修復済み"
+                action = "修復" if job.candidates else "コピー"
+                job.status = f"{action}済み"
                 job.output = output
                 self.refresh_row(key)
                 self.show_details()
-                self.status_text.configure(text=f"修復と検証が完了しました: {output}")
-                self.write_log(f"修復完了: {output}")
+                self.status_text.configure(text=f"{action}完了: {output}")
+                self.write_log(f"{action}完了: {output}")
             elif event[0] == "repair_item_error":
                 _, key, error = event
-                self.jobs[key].status = "確認が必要"
+                job = self.jobs[key]
+                job.status = "確認が必要" if job.candidates else "クリーン"
                 self.refresh_row(key)
-                self.write_log(f"{self.jobs[key].path.name}: 修復失敗 ({error})")
+                action = "修復" if job.candidates else "コピー"
+                self.write_log(f"{job.path.name}: {action}失敗 ({error})")
             elif event[0] == "repair_batch_finished":
                 _, succeeded, failed = event
                 self.repairing = False
@@ -1058,7 +1072,7 @@ class FrameRepaierApp:
                 if failed:
                     messagebox.showwarning(
                         "frame-repaier",
-                        f"{failed}件の修復に失敗しました。元動画は変更されていません。\n"
+                        f"{failed}件の処理に失敗しました。元動画は変更されていません。\n"
                         "詳細は処理ログを確認してください。",
                     )
         self.root.after(100, self.consume_events)
@@ -1107,10 +1121,10 @@ class FrameRepaierApp:
             text = f"{job.probe.fps} fps / {mode} / {color} / 音声 {job.probe.audio or 'なし'}"
             if job.status == "対象外":
                 text += "\n対応対象は H.264 / HEVC・SDR・CFRです。"
-            elif not repair_supported(job.probe):
-                text += f"\n{job.probe.pixel_format}素材は検出のみ対応です。"
             elif job.output:
-                text += f"\n修復済み: {job.output}"
+                text += f"\n{job.status}: {job.output}"
+            elif not repair_supported(job.probe):
+                text += f"\n{job.probe.pixel_format}素材は補間できません。"
         else:
             text = job.status
         self.metadata.configure(text=text)
@@ -1120,12 +1134,6 @@ class FrameRepaierApp:
             return
         if not self.jobs:
             messagebox.showinfo("frame-repaier", "動画を読み込んでください。")
-            return
-        if not self.rife_path:
-            messagebox.showerror(
-                "frame-repaier",
-                "プロジェクト内のrife-ncnn-vulkan.exeが見つかりません。",
-            )
             return
         if not self.output_directory and not self.choose_output_directory():
             return
@@ -1146,8 +1154,14 @@ class FrameRepaierApp:
     def start_repair_all(self) -> None:
         self.repair_queued = False
         tasks: list[tuple[str, list[Candidate]]] = []
+        copy_clean = self.copy_clean.get()
         for key, job in self.jobs.items():
-            if not job.probe or not repair_supported(job.probe) or job.output:
+            if not job.probe or job.output:
+                continue
+            if job.status == "クリーン" and copy_clean:
+                tasks.append((key, []))
+                continue
+            if not repair_supported(job.probe):
                 continue
             candidates = [
                 candidate
@@ -1158,15 +1172,15 @@ class FrameRepaierApp:
                 tasks.append((key, candidates))
         if not tasks:
             self.repair_button.configure(text="全動画をRIFE修復", state="normal")
-            self.status_text.configure(text="修復対象の動画がありません。")
-            messagebox.showinfo("frame-repaier", "修復対象の動画がありません。")
+            self.status_text.configure(text="処理対象の動画がありません。")
+            messagebox.showinfo("frame-repaier", "処理対象の動画がありません。")
             return
         assert self.output_directory is not None
         skipped = len(self.jobs) - len(tasks)
         self.repairing = True
-        self.repair_button.configure(text="全動画を修復中", state="disabled")
+        self.repair_button.configure(text="全動画を処理中", state="disabled")
         self.write_log(
-            f"全動画の修復開始: {len(tasks)}件"
+            f"全動画の処理開始: {len(tasks)}件"
             + (f" / スキップ {skipped}件" if skipped else "")
         )
         threading.Thread(
@@ -1181,7 +1195,6 @@ class FrameRepaierApp:
         output_directory: Path,
         fast_nvenc: bool,
     ) -> None:
-        assert self.rife_path is not None
         succeeded = 0
         failed = 0
         total = len(tasks)
@@ -1190,19 +1203,25 @@ class FrameRepaierApp:
             assert job.probe is not None
             prefix = f"[{index}/{total}] {job.path.name}"
             try:
-                self.events.put(("repair_status", key, f"修復中 {index}/{total}"))
-                self.events.put(("log", f"{prefix}: 修復開始"))
-                output = repair_video(
-                    job.path,
-                    job.probe,
-                    candidates,
-                    self.rife_path,
-                    output_directory,
-                    lambda message, prefix=prefix: self.events.put(
-                        ("log", f"{prefix}: {message}")
-                    ),
-                    fast_nvenc=fast_nvenc,
-                )
+                action = "修復" if candidates else "コピー"
+                self.events.put(("repair_status", key, f"{action}中 {index}/{total}"))
+                self.events.put(("log", f"{prefix}: {action}開始"))
+                if not candidates:
+                    output = copy_clean_video(job.path, output_directory)
+                else:
+                    if not self.rife_path:
+                        raise RuntimeError("rife-ncnn-vulkan.exeが見つかりません。")
+                    output = repair_video(
+                        job.path,
+                        job.probe,
+                        candidates,
+                        self.rife_path,
+                        output_directory,
+                        lambda message, prefix=prefix: self.events.put(
+                            ("log", f"{prefix}: {message}")
+                        ),
+                        fast_nvenc=fast_nvenc,
+                    )
                 succeeded += 1
                 self.events.put(("repair_finished", key, output))
             except (OSError, subprocess.SubprocessError, RuntimeError) as error:
