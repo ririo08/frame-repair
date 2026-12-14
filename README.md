@@ -27,7 +27,13 @@ HDR・VFRは安全のため解析対象外です。RIFE修復は8-bit SDR素材�
 
 ## 起動方法
 
-Python 3.11以降とFFmpeg / FFprobeがPATHにあるWindows環境で実行します。
+Windows x64で以下を準備してください。
+
+- Python 3.11以降（Tkinterを含む）
+- [FFmpeg と FFprobe](https://ffmpeg.org/download.html)（両方をPATHに追加）
+- RIFE修復にはVulkan対応GPUとドライバー、および [Microsoft Visual C++ v14 再頒布可能パッケージ（x64）](https://aka.ms/vc14/vc_redist.x64.exe) が必要です。`vcomp140.dll` は同梱していません。DLLが見つからない場合は、このパッケージをインストールしてください。
+
+プロジェクトのルートで以下を実行します。最初のコマンドでNumPyとtkinterdnd2をインストールします。
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -61,3 +67,15 @@ cmake -S .verify/rife-src/src -B .verify/build -G Ninja -DCMAKE_BUILD_TYPE=Relea
 cmake --build .verify/build --target rife-ncnn-vulkan
 Copy-Item .verify/build/rife-ncnn-vulkan.exe tools/rife-ncnn-vulkan/
 ```
+
+## ライセンス
+
+本体と本プロジェクト独自の変更には [MITライセンス](LICENSE)（Copyright © 2026 ririo08）を適用します。同梱物にはそれぞれのライセンスが適用されます。
+
+| 同梱物 | 出典とライセンス |
+| --- | --- |
+| 改修版 rife-ncnn-vulkan | [nihui版 20221029](https://github.com/nihui/rife-ncnn-vulkan/tree/20221029)・[MIT](tools/rife-ncnn-vulkan/LICENSE)・[変更パッチ](tools/rife-ncnn-vulkan/pairs.patch) |
+| RIFE v4.6 モデル | [Practical-RIFE](https://github.com/hzwer/Practical-RIFE/blob/ae0c639856a332cd1d2a297f9398cec69e3001a7/README.md)・[MIT](tools/rife-ncnn-vulkan/rife-v4.6/LICENSE)・[ncnn形式の配布元](https://github.com/nihui/rife-ncnn-vulkan/tree/20221029/models/rife-v4.6) |
+| ncnn、glslang、libwebp | [著作権表示とライセンス一覧](tools/rife-ncnn-vulkan/THIRD-PARTY-NOTICES.txt) |
+
+Python、NumPy、tkinterdnd2、FFmpeg、FFprobe、Microsoft Visual C++ ランタイムは同梱していません。各配布元の利用条件に従ってください。

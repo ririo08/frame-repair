@@ -3,3 +3,4 @@ __pycache__/
 .venv/
 .verify/
 logs/
+/tools/rife-ncnn-vulkan/vcomp140.dll
