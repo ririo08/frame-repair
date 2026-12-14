@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import queue
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from collections import deque
@@ -536,7 +538,13 @@ def encoder_options(codec: str, fast_nvenc: bool = False) -> list[str]:
     return ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]
 
 
-def output_path(source: Path, output_directory: Path, suffix: str) -> Path:
+def output_path(source: Path, output: Path, suffix: str) -> Path:
+    if output.suffix.lower() == ".mp4" and not output.is_dir():
+        if output.exists():
+            raise FileExistsError(f"出力ファイルが既に存在します: {output}")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        return output
+    output_directory = output
     output_directory.mkdir(parents=True, exist_ok=True)
     destination = output_directory / source.name
     if destination.resolve() != source.resolve() and not destination.exists():
@@ -551,7 +559,7 @@ def output_path(source: Path, output_directory: Path, suffix: str) -> Path:
 
 def copy_clean_video(source: Path, output_directory: Path) -> Path:
     destination = output_path(source, output_directory, "copy")
-    with tempfile.TemporaryDirectory(dir=output_directory) as temporary:
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         copied = shutil.copy2(source, Path(temporary) / source.name)
         return copied.rename(destination)
 
@@ -782,6 +790,28 @@ def repair_video(
     if progress:
         progress(f"検証完了 / 修復合計: {perf_counter() - repair_started:.1f}秒")
     return destination
+
+
+def repair_targets(probe: ProbeInfo, candidates: list[Candidate]) -> list[Candidate]:
+    if not repair_supported(probe):
+        return []
+    return [c for c in candidates if c.confidence >= REPAIR_CONFIDENCE]
+
+
+def process_video(
+    source: Path,
+    probe: ProbeInfo,
+    targets: list[Candidate],
+    rife: Path | None,
+    output: Path,
+    progress: Callable[[str], None],
+    fast_nvenc: bool,
+) -> Path:
+    if not targets:
+        return copy_clean_video(source, output)
+    if not rife:
+        raise RuntimeError("rife-ncnn-vulkan.exeが見つかりません。")
+    return repair_video(source, probe, targets, rife, output, progress, fast_nvenc=fast_nvenc)
 
 
 def format_time(seconds: float) -> str:
@@ -1161,13 +1191,7 @@ class FrameRepaierApp:
             if job.status == "クリーン" and copy_clean:
                 tasks.append((key, []))
                 continue
-            if not repair_supported(job.probe):
-                continue
-            candidates = [
-                candidate
-                for candidate in job.candidates
-                if candidate.confidence >= REPAIR_CONFIDENCE
-            ]
+            candidates = repair_targets(job.probe, job.candidates)
             if candidates:
                 tasks.append((key, candidates))
         if not tasks:
@@ -1206,22 +1230,11 @@ class FrameRepaierApp:
                 action = "修復" if candidates else "コピー"
                 self.events.put(("repair_status", key, f"{action}中 {index}/{total}"))
                 self.events.put(("log", f"{prefix}: {action}開始"))
-                if not candidates:
-                    output = copy_clean_video(job.path, output_directory)
-                else:
-                    if not self.rife_path:
-                        raise RuntimeError("rife-ncnn-vulkan.exeが見つかりません。")
-                    output = repair_video(
-                        job.path,
-                        job.probe,
-                        candidates,
-                        self.rife_path,
-                        output_directory,
-                        lambda message, prefix=prefix: self.events.put(
-                            ("log", f"{prefix}: {message}")
-                        ),
-                        fast_nvenc=fast_nvenc,
-                    )
+                output = process_video(
+                    job.path, job.probe, candidates, self.rife_path, output_directory,
+                    lambda message, prefix=prefix: self.events.put(("log", f"{prefix}: {message}")),
+                    fast_nvenc,
+                )
                 succeeded += 1
                 self.events.put(("repair_finished", key, output))
             except (OSError, subprocess.SubprocessError, RuntimeError) as error:
@@ -1232,7 +1245,64 @@ class FrameRepaierApp:
         self.events.put(("repair_batch_finished", succeeded, failed))
 
 
+def cli_progress(message: str) -> None:
+    print(message, flush=True)
+
+
+def run_cli() -> int:
+    parser = argparse.ArgumentParser(description="MP4の重複フレームを検出・修復します。引数なしでGUIを起動します。")
+    parser.add_argument("-i", "--input", type=Path, required=True, help="入力MP4またはフォルダ")
+    parser.add_argument("-o", "--output", type=Path, required=True, help="出力フォルダまたは新規MP4")
+    parser.add_argument("--cpu", action="store_true", help="スキャンにCPUを使用")
+    parser.add_argument("--fast-nvenc", action="store_true", help="NVENCの高速設定（P2）を使用")
+    parser.add_argument("--no-copy-clean", action="store_true", help="クリーンな動画をコピーしない")
+    args = parser.parse_args()
+    source = args.input.resolve()
+    output = args.output.resolve()
+    if source.is_dir():
+        paths = sorted(p for p in source.iterdir() if p.is_file() and p.suffix.lower() == ".mp4")
+        if not paths:
+            parser.error("入力フォルダにMP4がありません。")
+    elif source.is_file() and source.suffix.lower() == ".mp4":
+        paths = [source]
+    else:
+        parser.error(f"入力MP4またはフォルダが見つかりません: {source}")
+    if output.exists() and not output.is_dir():
+        parser.error(f"既存ファイルは上書きできません: {output}")
+    if source.is_dir() and output.suffix.lower() == ".mp4" and not output.is_dir():
+        parser.error("フォルダ入力では出力先にもフォルダを指定してください。")
+
+    use_gpu = not args.cpu and gpu_scan_available()
+    rife = find_rife()
+    failed = written = 0
+    for index, path in enumerate(paths, 1):
+        print(f"[{index}/{len(paths)}] {path}", flush=True)
+        try:
+            probe = probe_video(path)
+            if not supported(probe):
+                raise RuntimeError("対象外の動画です（H.264・HEVC、SDR、CFRのみ対応）")
+            candidates = scan_duplicates(path, probe, progress=cli_progress, use_gpu=use_gpu)
+            targets = repair_targets(probe, candidates)
+            if candidates and not targets:
+                print("スキップ: 補間可能な修復対象がありません。")
+                continue
+            if not candidates and args.no_copy_clean:
+                print("スキップ: クリーン")
+                continue
+            result = process_video(path, probe, targets, rife, output, cli_progress, args.fast_nvenc)
+            written += 1
+            print(f"{'修復' if targets else 'コピー'}完了: {result}", flush=True)
+        except (OSError, subprocess.SubprocessError, StopIteration, ValueError, RuntimeError) as error:
+            failed += 1
+            detail = "映像トラックがありません。" if isinstance(error, StopIteration) else str(error)
+            print(f"失敗: {path}: {detail}", file=sys.stderr)
+    print(f"出力 {written}件 / スキップ {len(paths) - written - failed}件 / 失敗 {failed}件")
+    return 1 if failed else 0
+
+
 def main() -> None:
+    if len(sys.argv) > 1:
+        raise SystemExit(run_cli())
     root = TkinterDnD.Tk()
     FrameRepaierApp(root)
     root.mainloop()
